@@ -16,6 +16,7 @@
 		"@cloudflare/vite-plugin": "^2.0.0",
 		"@cloudflare/vitest-plugin": "^1.8.3",
 		"@types/node": "24.19.5",
+		"auth": "1.7.32",
 		"cf": "^1.4.0",
 		"typescript": "7.0.2",
 		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
@@ -30,8 +31,12 @@
 		"node": "^22.19.0 || ^24.11.0 || >=26.0.0"
 	},
 	"dependencies": {
+		"@better-auth/cimd": "1.7.32",
+		"@better-auth/mcp": "1.7.32",
+		"@better-auth/oauth-provider": "1.7.32",
 		"@modelcontextprotocol/server": "2.4.0",
 		"agents": "0.38.1",
+		"better-auth": "1.7.32",
 		"zod": "4.6.7"
 	}
 }
