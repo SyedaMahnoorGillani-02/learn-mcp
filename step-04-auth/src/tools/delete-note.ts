@@ -19,7 +19,6 @@ export function registerDeleteNoteTool(
 	identity: RequestIdentity,
 	notifyResourcesChanged?: () => void,
 ): void {
-	void identity;
 	server.registerTool(
 		"delete_note",
 		{
@@ -35,7 +34,7 @@ export function registerDeleteNoteTool(
 		},
 		async ({ id }) => {
 			try {
-				const deleted = await deleteNote(env.NOTES, id);
+				const deleted = await deleteNote(env.NOTES, identity, id);
 				if (!deleted) {
 					return toolError(
 						`Note "${id}" was not found, so nothing was deleted. Use list_notes to find valid note IDs.`,

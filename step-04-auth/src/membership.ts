@@ -26,6 +26,23 @@ export async function findMembership(
 		.first<Membership>();
 }
 
+export type CompanyMember = {
+	name: string;
+	role: string;
+};
+
+// Lists one company's people by name and role only, so no email or user ID is
+// returned to the model. The caller passes the company from the verified identity.
+export async function listCompanyMembers(db: D1Database, organizationId: string): Promise<CompanyMember[]> {
+	const result = await db
+		.prepare(
+			'select u."name" as "name", m."role" as "role" from "member" m join "user" u on u."id" = m."userId" where m."organizationId" = ? order by u."name" asc',
+		)
+		.bind(organizationId)
+		.all<CompanyMember>();
+	return result.results;
+}
+
 export async function listMemberships(db: D1Database, userId: string): Promise<Membership[]> {
 	const result = await db
 		.prepare(

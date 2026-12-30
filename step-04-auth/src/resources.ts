@@ -4,15 +4,16 @@ import {
 	ResourceTemplate,
 	type McpServer,
 } from "@modelcontextprotocol/server";
+import type { RequestIdentity } from "./membership.ts";
 import { formatNoteText, getNote, listNotes } from "./notes.ts";
 
 // resources/list sends one page here, so cap it to keep the response small.
 const RESOURCE_LIST_LIMIT = 200;
 
-export function registerNotesResources(server: McpServer): void {
+export function registerNotesResources(server: McpServer, identity: RequestIdentity): void {
 	const notesTemplate = new ResourceTemplate("note://{id}", {
 		list: async () => {
-			const notes = await listNotes(env.NOTES, { limit: RESOURCE_LIST_LIMIT });
+			const notes = await listNotes(env.NOTES, identity, { limit: RESOURCE_LIST_LIMIT });
 			return {
 				resources: notes.map((note) => ({
 					uri: `note://${note.id}`,
@@ -36,7 +37,7 @@ export function registerNotesResources(server: McpServer): void {
 		async (uri, variables) => {
 			const rawId = variables.id;
 			const id = Array.isArray(rawId) ? rawId[0] : rawId;
-			const note = id === undefined ? null : await getNote(env.NOTES, id);
+			const note = id === undefined ? null : await getNote(env.NOTES, identity, id);
 			if (note === null) {
 				throw new ResourceNotFoundError(uri.href);
 			}

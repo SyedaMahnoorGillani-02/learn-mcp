@@ -14,7 +14,6 @@ const outputSchema = z.object({
 });
 
 export function registerGetNoteTool(server: McpServer, identity: RequestIdentity): void {
-	void identity;
 	server.registerTool(
 		"get_note",
 		{
@@ -30,7 +29,7 @@ export function registerGetNoteTool(server: McpServer, identity: RequestIdentity
 		},
 		async ({ id }) => {
 			try {
-				const note = await getNote(env.NOTES, id);
+				const note = await getNote(env.NOTES, identity, id);
 				if (note === null) {
 					return toolError(
 						`Note "${id}" was not found. Use list_notes to find valid note IDs.`,

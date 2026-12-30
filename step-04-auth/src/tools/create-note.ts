@@ -32,7 +32,6 @@ export function registerCreateNoteTool(
 	identity: RequestIdentity,
 	notifyResourcesChanged?: () => void,
 ): void {
-	void identity;
 	server.registerTool(
 		"create_note",
 		{
@@ -56,7 +55,7 @@ export function registerCreateNoteTool(
 					createdAt: new Date().toISOString(),
 				};
 
-				await saveNote(env.NOTES, note);
+				await saveNote(env.NOTES, identity, note);
 				notifyResourcesChanged?.();
 
 				return {

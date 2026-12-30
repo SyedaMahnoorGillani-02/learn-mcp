@@ -5,6 +5,7 @@ import { registerNotesResources } from "./resources.ts";
 import { registerCreateNoteTool } from "./tools/create-note.ts";
 import { registerDeleteNoteTool } from "./tools/delete-note.ts";
 import { registerGetNoteTool } from "./tools/get-note.ts";
+import { registerListCompanyMembersTool } from "./tools/list-company-members.ts";
 import { registerListNotesTool } from "./tools/list-notes.ts";
 
 export type ServerEvents = {
@@ -19,9 +20,10 @@ export function createServer(events: ServerEvents): McpServer {
 		version: "1.0.0",
 	});
 
-	registerNotesResources(server);
+	registerNotesResources(server, events.identity);
 	registerNotesPrompts(server);
 	registerListNotesTool(server, events.identity);
+	registerListCompanyMembersTool(server, events.identity);
 	registerGetNoteTool(server, events.identity);
 	registerCreateNoteTool(server, events.identity, events.notifyResourcesChanged);
 	registerDeleteNoteTool(server, events.identity, events.notifyResourcesChanged);

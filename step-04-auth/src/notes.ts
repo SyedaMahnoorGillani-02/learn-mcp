@@ -24,13 +24,22 @@ export type Note = z.infer<typeof noteSchema>;
 export const noteSummarySchema = noteSchema.omit({ content: true });
 export type NoteSummary = z.infer<typeof noteSummarySchema>;
 
-const NOTE_PREFIX = "note:";
+// Whose notes we are touching. Both IDs come from the verified identity, never
+// from tool input, so every key and list stays inside one company and one user.
+export type NoteScope = {
+	orgId: string;
+	userId: string;
+};
 
-function noteKey(id: string): string {
-	return `${NOTE_PREFIX}${id}`;
+function notePrefix(scope: NoteScope): string {
+	return `org:${scope.orgId}:user:${scope.userId}:note:`;
 }
 
-export async function saveNote(kv: KVNamespace, note: Note): Promise<void> {
+function noteKey(scope: NoteScope, id: string): string {
+	return `${notePrefix(scope)}${id}`;
+}
+
+export async function saveNote(kv: KVNamespace, scope: NoteScope, note: Note): Promise<void> {
 	const metadata: NoteSummary = {
 		id: note.id,
 		title: note.title,
@@ -38,11 +47,11 @@ export async function saveNote(kv: KVNamespace, note: Note): Promise<void> {
 		createdAt: note.createdAt,
 	};
 
-	await kv.put(noteKey(note.id), JSON.stringify(note), { metadata });
+	await kv.put(noteKey(scope, note.id), JSON.stringify(note), { metadata });
 }
 
-export async function getNote(kv: KVNamespace, id: string): Promise<Note | null> {
-	const raw = await kv.get(noteKey(id));
+export async function getNote(kv: KVNamespace, scope: NoteScope, id: string): Promise<Note | null> {
+	const raw = await kv.get(noteKey(scope, id));
 	if (raw === null) {
 		return null;
 	}
@@ -57,13 +66,14 @@ export async function getNote(kv: KVNamespace, id: string): Promise<Note | null>
 
 export async function listNotes(
 	kv: KVNamespace,
+	scope: NoteScope,
 	options: { limit: number; category?: NoteCategory },
 ): Promise<NoteSummary[]> {
 	const summaries: NoteSummary[] = [];
 	let cursor: string | undefined;
 
 	while (true) {
-		const page = await kv.list({ prefix: NOTE_PREFIX, cursor });
+		const page = await kv.list({ prefix: notePrefix(scope), cursor });
 
 		for (const key of page.keys) {
 			const parsed = noteSummarySchema.safeParse(key.metadata);
@@ -86,13 +96,13 @@ export async function listNotes(
 	return summaries.slice(0, options.limit);
 }
 
-export async function deleteNote(kv: KVNamespace, id: string): Promise<boolean> {
-	const existing = await kv.get(noteKey(id));
+export async function deleteNote(kv: KVNamespace, scope: NoteScope, id: string): Promise<boolean> {
+	const existing = await kv.get(noteKey(scope, id));
 	if (existing === null) {
 		return false;
 	}
 
-	await kv.delete(noteKey(id));
+	await kv.delete(noteKey(scope, id));
 	return true;
 }
 

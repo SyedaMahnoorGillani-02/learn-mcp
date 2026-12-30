@@ -118,6 +118,7 @@ type ToolResult = {
 		count?: number;
 		id?: string;
 		deleted?: boolean;
+		members?: { name: string; role: string }[];
 	};
 };
 
@@ -798,6 +799,119 @@ it("unpacks the verified identity for the MCP handler and refuses a missing one"
 			extra: { userId: "u1" },
 		}),
 	).toThrow(/verified identity/);
+});
+
+it("keeps each user's notes private inside their company and user ID", async () => {
+	const created = await callTool(
+		"create_note",
+		{
+			title: "My private note",
+			content: "Only the signed-in user may read this.",
+			category: "account",
+		},
+		1,
+	);
+	const note = created.result?.structuredContent?.note;
+	if (!note) {
+		throw new Error("create_note did not return a note");
+	}
+
+	// The KV key carries both the company and the user from the verified identity.
+	const raw = await env.NOTES.get(`org:${defaultOrgId}:user:${defaultUserId}:note:${note.id}`);
+	expect(raw).not.toBeNull();
+
+	// A colleague in the same company must not see or touch it.
+	const colleagueId = nextId("user");
+	await seedUser(colleagueId);
+	await seedMembership(defaultOrgId, colleagueId, "member");
+	const colleagueToken = await mintToken({ sub: colleagueId, org_id: defaultOrgId });
+
+	// An admin of another company must not see it either.
+	const otherAdminId = nextId("user");
+	const otherOrgId = nextId("org");
+	await seedUser(otherAdminId);
+	await seedMembership(otherOrgId, otherAdminId, "admin");
+	const otherAdminToken = await mintToken({ sub: otherAdminId, org_id: otherOrgId });
+
+	const originalToken = authToken;
+	try {
+		for (const token of [colleagueToken, otherAdminToken]) {
+			authToken = token;
+
+			const listed = await callTool("list_notes", { limit: 50 }, 2);
+			const listedIds = (listed.result?.structuredContent?.notes ?? []).map((item) => item.id);
+			expect(listedIds).not.toContain(note.id);
+
+			const fetched = await callTool("get_note", { id: note.id }, 3);
+			expect(fetched.result?.isError).toBe(true);
+			expect(fetched.result?.content?.[0]?.text).toContain("not found");
+
+			const deleted = await callTool("delete_note", { id: note.id }, 4);
+			expect(deleted.result?.isError).toBe(true);
+			expect(deleted.result?.content?.[0]?.text).toContain("not found");
+
+			const resources = await callMethod<{ resources: ResourceSummary[] }>(
+				"resources/list",
+				{},
+				5,
+			);
+			expect(
+				(resources.result?.resources ?? []).some(
+					(resource) => resource.uri === `note://${note.id}`,
+				),
+			).toBe(false);
+		}
+	} finally {
+		authToken = originalToken;
+	}
+
+	// The owner's note is still there and untouched.
+	const stillThere = await callTool("get_note", { id: note.id }, 6);
+	expect(stillThere.result?.structuredContent?.note).toEqual(note);
+	await callTool("delete_note", { id: note.id }, 7);
+});
+
+it("limits list_company_members to admins and returns only name and role", async () => {
+	const memberId = nextId("user");
+	await seedUser(memberId);
+	await seedMembership(defaultOrgId, memberId, "member");
+
+	const otherUserId = nextId("user");
+	const otherOrgId = nextId("org");
+	await seedUser(otherUserId);
+	await seedMembership(otherOrgId, otherUserId, "admin");
+
+	// The default identity is an admin of defaultOrgId.
+	const listed = await callTool("list_company_members", {}, 1);
+	expect(listed.error).toBeUndefined();
+	expect(listed.result?.isError).not.toBe(true);
+	const members = listed.result?.structuredContent?.members ?? [];
+	expect(members).toEqual(
+		expect.arrayContaining([
+			{ name: defaultUserId, role: "admin" },
+			{ name: memberId, role: "member" },
+		]),
+	);
+	expect(members).not.toContainEqual(expect.objectContaining({ name: otherUserId }));
+	for (const member of members) {
+		expect(Object.keys(member).sort()).toEqual(["name", "role"]);
+	}
+	const text = listed.result?.content?.[0]?.text ?? "";
+	expect(text).not.toContain("@");
+
+	// A member gets a clear permission error, not the list.
+	const memberToken = await mintToken({ sub: memberId, org_id: defaultOrgId });
+	const originalToken = authToken;
+	try {
+		authToken = memberToken;
+		const denied = await callTool("list_company_members", {}, 2);
+		expect(denied.result?.isError).toBe(true);
+		const deniedText = denied.result?.content?.[0]?.text ?? "";
+		expect(deniedText.toLowerCase()).toContain("only an admin");
+		expect(denied.result?.structuredContent).toBeUndefined();
+	} finally {
+		authToken = originalToken;
+	}
 });
 
 it("never exposes company or user IDs as tool inputs", async () => {

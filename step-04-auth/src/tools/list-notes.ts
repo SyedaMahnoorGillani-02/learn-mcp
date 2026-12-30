@@ -24,7 +24,6 @@ const outputSchema = z.object({
 });
 
 export function registerListNotesTool(server: McpServer, identity: RequestIdentity): void {
-	void identity;
 	server.registerTool(
 		"list_notes",
 		{
@@ -40,7 +39,7 @@ export function registerListNotesTool(server: McpServer, identity: RequestIdenti
 		},
 		async ({ limit, category }) => {
 			try {
-				const notes = await listNotes(env.NOTES, { limit, category });
+				const notes = await listNotes(env.NOTES, identity, { limit, category });
 				const lines =
 					notes.length === 0
 						? ["No notes found."]
