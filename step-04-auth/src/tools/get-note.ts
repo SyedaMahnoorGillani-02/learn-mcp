@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { RequestIdentity } from "../membership.ts";
 import { formatNoteText, getNote, noteIdSchema, noteSchema } from "../notes.ts";
 import { toolError } from "../tool-result.ts";
 
@@ -12,7 +13,8 @@ const outputSchema = z.object({
 	note: noteSchema.describe("The full saved note."),
 });
 
-export function registerGetNoteTool(server: McpServer): void {
+export function registerGetNoteTool(server: McpServer, identity: RequestIdentity): void {
+	void identity;
 	server.registerTool(
 		"get_note",
 		{

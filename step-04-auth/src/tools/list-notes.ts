@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { RequestIdentity } from "../membership.ts";
 import { listNotes, noteCategorySchema, noteSummarySchema } from "../notes.ts";
 import { toolError } from "../tool-result.ts";
 
@@ -22,7 +23,8 @@ const outputSchema = z.object({
 	notes: z.array(noteSummarySchema).describe("Note summaries, newest first."),
 });
 
-export function registerListNotesTool(server: McpServer): void {
+export function registerListNotesTool(server: McpServer, identity: RequestIdentity): void {
+	void identity;
 	server.registerTool(
 		"list_notes",
 		{

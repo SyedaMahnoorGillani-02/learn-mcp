@@ -1,0 +1,78 @@
+import type { AuthInfo } from "@modelcontextprotocol/server";
+
+export type Membership = {
+	organizationId: string;
+	role: string;
+};
+
+// The verified identity a request runs with. It comes only from the token and
+// the membership table, never from a tool argument.
+export type RequestIdentity = {
+	userId: string;
+	orgId: string;
+	role: string;
+};
+
+export async function findMembership(
+	db: D1Database,
+	userId: string,
+	organizationId: string,
+): Promise<Membership | null> {
+	return db
+		.prepare(
+			'select "organizationId", "role" from "member" where "userId" = ? and "organizationId" = ? limit 1',
+		)
+		.bind(userId, organizationId)
+		.first<Membership>();
+}
+
+export async function listMemberships(db: D1Database, userId: string): Promise<Membership[]> {
+	const result = await db
+		.prepare(
+			'select "organizationId", "role" from "member" where "userId" = ? order by "createdAt" asc',
+		)
+		.bind(userId)
+		.all<Membership>();
+	return result.results;
+}
+
+// Uses the company from the verified token's org_id claim and looks the role up
+// fresh on every request, so a promotion, demotion, or removal takes effect on
+// the next call.
+export async function resolveRequestIdentity(
+	db: D1Database,
+	claims: { sub?: unknown; org_id?: unknown },
+): Promise<RequestIdentity | null> {
+	const userId = typeof claims.sub === "string" && claims.sub.length > 0 ? claims.sub : null;
+	const orgId = typeof claims.org_id === "string" && claims.org_id.length > 0 ? claims.org_id : null;
+	if (userId === null || orgId === null) {
+		return null;
+	}
+
+	const membership = await findMembership(db, userId, orgId);
+	if (membership === null) {
+		return null;
+	}
+
+	return {
+		userId,
+		orgId: membership.organizationId,
+		role: membership.role,
+	};
+}
+
+// Reads the identity attached to the verified token when /mcp hands the
+// request to the MCP handler. The token and membership check already happened;
+// this only unpacks the trusted values for the server and its tools.
+export function identityFromAuthInfo(authInfo: AuthInfo | undefined): RequestIdentity {
+	const extra = authInfo?.extra;
+	if (
+		extra === undefined ||
+		typeof extra.userId !== "string" ||
+		typeof extra.orgId !== "string" ||
+		typeof extra.role !== "string"
+	) {
+		throw new Error("MCP request is missing its verified identity");
+	}
+	return { userId: extra.userId, orgId: extra.orgId, role: extra.role };
+}

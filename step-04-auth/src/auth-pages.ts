@@ -121,6 +121,145 @@ export function loginPage(): Response {
 	return new Response(html, { headers: PAGE_HEADERS });
 }
 
+export function companyPage(): Response {
+	const html = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Choose a company | Stockroom Notes</title>
+	<style>
+		body { font-family: system-ui, sans-serif; max-width: 30rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+		.card { border: 1px solid #ccc; border-radius: 8px; padding: 1rem 1.25rem; margin-top: 1rem; }
+		.company { display: block; padding: 0.45rem 0; cursor: pointer; }
+		.actions { margin-top: 1.25rem; }
+		button { padding: 0.55rem 0.9rem; cursor: pointer; }
+		#status { margin-top: 1rem; color: #8a1c1c; white-space: pre-wrap; }
+	</style>
+</head>
+<body>
+	<h1>Choose a company</h1>
+	<p>Pick the company you want to use in this connection.</p>
+	<form id="companies" class="card" hidden></form>
+	<div class="actions">
+		<button type="button" id="continue" hidden>Continue</button>
+	</div>
+	<p id="status" role="alert" hidden></p>
+	<script>
+		const list = document.getElementById("companies");
+		const continueButton = document.getElementById("continue");
+		const status = document.getElementById("status");
+
+		function show(message) {
+			status.textContent = message;
+			status.hidden = false;
+		}
+
+		async function readJson(response) {
+			try { return await response.json(); } catch { return {}; }
+		}
+
+		async function loadCompanies() {
+			let response;
+			try {
+				response = await fetch("/api/auth/organization/list", {
+					headers: { Accept: "application/json" },
+					credentials: "same-origin",
+				});
+			} catch {
+				show("Could not reach the sign-in server. Please try again.");
+				return;
+			}
+			const data = await readJson(response);
+			if (!response.ok) {
+				show(data.message || "Could not load your companies. Please sign in again.");
+				return;
+			}
+			const companies = Array.isArray(data) ? data : [];
+			if (companies.length === 0) {
+				show("Your account is not a member of any company yet. Ask your administrator to add you, then try again.");
+				return;
+			}
+			for (const company of companies) {
+				const label = document.createElement("label");
+				label.className = "company";
+				const input = document.createElement("input");
+				input.type = "radio";
+				input.name = "company";
+				input.value = company.id;
+				label.append(input, " " + (company.name || company.id));
+				list.append(label);
+			}
+			list.hidden = false;
+			continueButton.hidden = false;
+			if (companies.length === 1) {
+				const only = list.querySelector("input");
+				if (only) only.checked = true;
+			}
+		}
+
+		async function chooseCompany() {
+			status.hidden = true;
+			const selected = document.querySelector('input[name="company"]:checked');
+			if (!selected) {
+				show("Choose a company to continue.");
+				return;
+			}
+
+			let response;
+			try {
+				response = await fetch("/api/auth/organization/set-active", {
+					method: "POST",
+					headers: { "Content-Type": "application/json", Accept: "application/json" },
+					credentials: "same-origin",
+					body: JSON.stringify({ organizationId: selected.value }),
+				});
+			} catch {
+				show("Could not reach the sign-in server. Please try again.");
+				return;
+			}
+			let data = await readJson(response);
+			if (!response.ok) {
+				show(data.message || "Could not select that company. Please try again.");
+				return;
+			}
+
+			const query = window.location.search.slice(1);
+			try {
+				response = await fetch("/api/auth/oauth2/continue", {
+					method: "POST",
+					headers: { "Content-Type": "application/json", Accept: "application/json" },
+					credentials: "same-origin",
+					body: JSON.stringify({ postLogin: true, ...(query ? { oauth_query: query } : {}) }),
+				});
+			} catch {
+				show("Could not reach the sign-in server. Please try again.");
+				return;
+			}
+			if (response.redirected) {
+				window.location.href = response.url;
+				return;
+			}
+			data = await readJson(response);
+			if (!response.ok) {
+				show(data.message || "Could not continue signing in. Please start again.");
+				return;
+			}
+			if (data.redirect && data.url) {
+				window.location.href = data.url;
+				return;
+			}
+			show("Could not continue signing in. Please start again.");
+		}
+
+		continueButton.addEventListener("click", chooseCompany);
+		loadCompanies();
+	</script>
+</body>
+</html>`;
+	return new Response(html, { headers: PAGE_HEADERS });
+}
+
 export function consentPage(): Response {
 	const html = `<!doctype html>
 <html lang="en">

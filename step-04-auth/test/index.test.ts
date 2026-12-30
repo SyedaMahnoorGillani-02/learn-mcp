@@ -1,7 +1,14 @@
 import { env, exports } from "cloudflare:workers";
 import { createExecutionContext } from "cloudflare:test";
-import { expect, it } from "vite-plus/test";
+import { beforeEach, expect, it } from "vite-plus/test";
+import {
+	createAuth,
+	needsCompanySelection,
+	resolveCompanyId,
+	resolveTokenCompanyId,
+} from "../src/auth.ts";
 import worker from "../src/index.ts";
+import { identityFromAuthInfo, resolveRequestIdentity } from "../src/membership.ts";
 
 const PROTOCOL_VERSION = "2026-07-28";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -13,6 +20,79 @@ const REQUEST_META = {
 	},
 	"io.modelcontextprotocol/clientCapabilities": {},
 };
+
+const ORIGIN = "https://example.com";
+const RESOURCE = `${ORIGIN}/mcp`;
+
+let defaultUserId = "";
+let defaultOrgId = "";
+let authToken = "";
+let sequence = 0;
+
+function nextId(prefix: string): string {
+	sequence += 1;
+	return `${prefix}-${sequence}`;
+}
+
+function authEnv() {
+	return {
+		AUTH_DB: env.AUTH_DB,
+		BETTER_AUTH_SECRET: (env as unknown as { BETTER_AUTH_SECRET: string }).BETTER_AUTH_SECRET,
+	};
+}
+
+async function seedUser(userId: string): Promise<void> {
+	const now = new Date().toISOString();
+	await env.AUTH_DB.prepare(
+		'insert into "user" ("id", "name", "email", "emailVerified", "createdAt", "updatedAt") values (?, ?, ?, ?, ?, ?)',
+	)
+		.bind(userId, userId, `${userId}@example.com`, 1, now, now)
+		.run();
+}
+
+async function seedMembership(orgId: string, userId: string, role = "member"): Promise<void> {
+	const now = new Date().toISOString();
+	await env.AUTH_DB.batch([
+		env.AUTH_DB.prepare(
+			'insert or ignore into "organization" ("id", "name", "slug", "createdAt") values (?, ?, ?, ?)',
+		).bind(orgId, orgId, orgId, now),
+		env.AUTH_DB.prepare(
+			'insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, ?, ?)',
+		).bind(`${orgId}-${userId}`, orgId, userId, role, now),
+	]);
+}
+
+async function mintToken(payload: Record<string, unknown> = {}): Promise<string> {
+	const now = Math.floor(Date.now() / 1000);
+	const claims: Record<string, unknown> = {
+		sub: defaultUserId,
+		org_id: defaultOrgId,
+		azp: "test-client",
+		scope: "notes:read notes:write",
+		aud: RESOURCE,
+		iss: ORIGIN,
+		iat: now,
+		exp: now + 3600,
+	};
+	for (const [key, value] of Object.entries(payload)) {
+		if (value === undefined) {
+			delete claims[key];
+		} else {
+			claims[key] = value;
+		}
+	}
+	const auth = createAuth(authEnv(), ORIGIN);
+	const result = await auth.api.signJWT({ body: { payload: claims } });
+	return result.token;
+}
+
+beforeEach(async () => {
+	defaultUserId = nextId("user");
+	defaultOrgId = nextId("org");
+	await seedUser(defaultUserId);
+	await seedMembership(defaultOrgId, defaultUserId, "admin");
+	authToken = await mintToken();
+});
 
 type Note = {
 	id: string;
@@ -88,6 +168,51 @@ const sendDirect: RequestSender = (request) =>
 		createExecutionContext(),
 	);
 
+async function postMcp(headers: Record<string, string> = {}): Promise<Response> {
+	return sendViaEntrypoint(
+		new Request(RESOURCE, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Accept: "application/json, text/event-stream",
+				"MCP-Protocol-Version": PROTOCOL_VERSION,
+				"Mcp-Method": "tools/list",
+				...headers,
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/list",
+				params: { _meta: REQUEST_META },
+			}),
+		}),
+	);
+}
+
+async function expectUnauthorized(response: Response, withError = true): Promise<void> {
+	expect(response.status).toBe(401);
+	expect(response.headers.get("Content-Type")).toContain("application/json");
+	const challenge = response.headers.get("WWW-Authenticate") ?? "";
+	expect(challenge).toMatch(/^Bearer\s/);
+	expect(challenge).toContain(
+		`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
+	);
+	expect(challenge).toContain('scope="notes:read notes:write"');
+	if (withError) {
+		expect(challenge).toContain('error="invalid_token"');
+	}
+	const body = (await response.json()) as {
+		jsonrpc?: string;
+		id?: unknown;
+		error?: { code?: number; message?: string };
+	};
+	expect(body.jsonrpc).toBe("2.0");
+	expect(body.id).toBeNull();
+	expect(body.error?.code).toBe(-32000);
+	expect(typeof body.error?.message).toBe("string");
+	expect((body.error?.message ?? "").length).toBeGreaterThan(0);
+}
+
 async function callMethod<T>(
 	method: string,
 	params: Record<string, unknown>,
@@ -101,6 +226,9 @@ async function callMethod<T>(
 		"MCP-Protocol-Version": PROTOCOL_VERSION,
 		"Mcp-Method": method,
 	};
+	if (authToken) {
+		headers.Authorization = `Bearer ${authToken}`;
+	}
 	if (mcpName !== undefined) {
 		headers["Mcp-Name"] = mcpName;
 	}
@@ -404,6 +532,7 @@ async function openResourceSubscription(
 				Accept: "application/json, text/event-stream",
 				"MCP-Protocol-Version": PROTOCOL_VERSION,
 				"Mcp-Method": "subscriptions/listen",
+				Authorization: `Bearer ${authToken}`,
 			},
 			body: JSON.stringify({
 				jsonrpc: "2.0",
@@ -480,5 +609,219 @@ it("notifies open resource subscriptions when notes change", async () => {
 			await callTool("delete_note", { id: noteId }, 4, sendDirect).catch(() => {});
 		}
 		await reader.cancel().catch(() => {});
+	}
+});
+
+it("publishes protected resource metadata and challenges unauthenticated calls", async () => {
+	const metadataResponse = await sendViaEntrypoint(
+		new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`),
+	);
+	expect(metadataResponse.status).toBe(200);
+	expect(metadataResponse.headers.get("Content-Type")).toContain("application/json");
+	const metadata = (await metadataResponse.json()) as {
+		resource?: string;
+		authorization_servers?: string[];
+	};
+	expect(metadata.resource).toBe(RESOURCE);
+	expect(metadata.authorization_servers).toContain(ORIGIN);
+
+	await expectUnauthorized(await postMcp(), false);
+});
+
+it("rejects malformed, expired, wrongly targeted, and forged tokens", async () => {
+	const malformed = await postMcp({ Authorization: "Bearer not-a-jwt" });
+	await expectUnauthorized(malformed);
+
+	const parts = authToken.split(".");
+	const signature = parts[2] ?? "";
+	const index = Math.floor(signature.length / 2);
+	const replacement = signature[index] === "A" ? "B" : "A";
+	parts[2] = signature.slice(0, index) + replacement + signature.slice(index + 1);
+	const tampered = parts.join(".");
+	await expectUnauthorized(await postMcp({ Authorization: `Bearer ${tampered}` }));
+
+	const otherUserId = nextId("user");
+	const otherOrgId = nextId("org");
+	await seedUser(otherUserId);
+	await seedMembership(otherOrgId, otherUserId, "admin");
+
+	const now = Math.floor(Date.now() / 1000);
+	const rejectedCases: { label: string; payload: Record<string, unknown> }[] = [
+		{ label: "expired", payload: { exp: now - 60 } },
+		{ label: "wrong audience", payload: { aud: `${ORIGIN}/other` } },
+		{ label: "wrong issuer", payload: { iss: "https://issuer.example" } },
+		{ label: "missing azp", payload: { azp: undefined } },
+		{ label: "missing subject", payload: { sub: undefined } },
+		{ label: "missing company", payload: { org_id: undefined } },
+		{ label: "another user's company", payload: { org_id: otherOrgId } },
+	];
+	for (const testCase of rejectedCases) {
+		const token = await mintToken(testCase.payload);
+		const response = await postMcp({ Authorization: `Bearer ${token}` });
+		expect(response.status, testCase.label).toBe(401);
+		await expectUnauthorized(response);
+	}
+});
+
+it("re-reads the role from membership on every request and rejects removed members", async () => {
+	const userId = nextId("user");
+	const orgId = nextId("org");
+	await seedUser(userId);
+	await seedMembership(orgId, userId, "admin");
+	const token = await mintToken({ sub: userId, org_id: orgId });
+
+	// Lookalike claims must not override the verified sub and org_id.
+	const claims = {
+		sub: userId,
+		org_id: orgId,
+		userId: "forged-user",
+		orgId: "forged-org",
+	};
+	expect(await resolveRequestIdentity(env.AUTH_DB, claims)).toEqual({
+		userId,
+		orgId,
+		role: "admin",
+	});
+
+	await env.AUTH_DB.prepare(
+		'update "member" set "role" = ? where "userId" = ? and "organizationId" = ?',
+	)
+		.bind("member", userId, orgId)
+		.run();
+	expect(await resolveRequestIdentity(env.AUTH_DB, claims)).toEqual({
+		userId,
+		orgId,
+		role: "member",
+	});
+
+	await env.AUTH_DB.prepare(
+		'update "member" set "role" = ? where "userId" = ? and "organizationId" = ?',
+	)
+		.bind("admin", userId, orgId)
+		.run();
+	expect(await resolveRequestIdentity(env.AUTH_DB, claims)).toEqual({
+		userId,
+		orgId,
+		role: "admin",
+	});
+
+	const allowed = await postMcp({ Authorization: `Bearer ${token}` });
+	expect(allowed.status).toBe(200);
+	await allowed.text();
+
+	await env.AUTH_DB.prepare(
+		'delete from "member" where "userId" = ? and "organizationId" = ?',
+	)
+		.bind(userId, orgId)
+		.run();
+	expect(await resolveRequestIdentity(env.AUTH_DB, claims)).toBeNull();
+
+	const removed = await postMcp({ Authorization: `Bearer ${token}` });
+	expect(removed.status).toBe(401);
+	const challenge = removed.headers.get("WWW-Authenticate") ?? "";
+	expect(challenge).toContain('error="invalid_token"');
+	const body = (await removed.json()) as { error?: { message?: string } };
+	expect(body.error?.message?.toLowerCase()).toContain("membership");
+});
+
+it("requires a company choice for users in several companies", async () => {
+	const userId = nextId("user");
+	const personalOrgId = nextId("org");
+	const secondOrgId = nextId("org");
+	await seedUser(userId);
+	await seedMembership(personalOrgId, userId, "admin");
+	await seedMembership(secondOrgId, userId, "member");
+
+	expect(await needsCompanySelection(env.AUTH_DB, userId, null)).toBe(true);
+	await expect(resolveCompanyId(env.AUTH_DB, userId, null)).rejects.toThrow(
+		"Choose a company before connecting.",
+	);
+	await expect(resolveTokenCompanyId(env.AUTH_DB, userId, undefined)).rejects.toThrow(
+		"Choose a company before connecting.",
+	);
+	await expect(
+		resolveTokenCompanyId(env.AUTH_DB, userId, nextId("other-org")),
+	).rejects.toThrow("Choose a company before connecting.");
+
+	expect(await needsCompanySelection(env.AUTH_DB, userId, secondOrgId)).toBe(false);
+	expect(await resolveCompanyId(env.AUTH_DB, userId, secondOrgId)).toBe(secondOrgId);
+	expect(await resolveTokenCompanyId(env.AUTH_DB, userId, secondOrgId)).toBe(secondOrgId);
+
+	// A single-company user falls back to their only membership before set-active runs.
+	const singleUserId = nextId("user");
+	const onlyOrgId = nextId("org");
+	await seedUser(singleUserId);
+	await seedMembership(onlyOrgId, singleUserId, "admin");
+	expect(await needsCompanySelection(env.AUTH_DB, singleUserId, null)).toBe(false);
+	expect(await resolveCompanyId(env.AUTH_DB, singleUserId, null)).toBe(onlyOrgId);
+
+	// A stale active organization is ignored in favor of the only real membership.
+	const staleOrgId = nextId("stale-org");
+	expect(await needsCompanySelection(env.AUTH_DB, singleUserId, staleOrgId)).toBe(false);
+	expect(await resolveCompanyId(env.AUTH_DB, singleUserId, staleOrgId)).toBe(onlyOrgId);
+
+	// A user with no memberships cannot get a token.
+	const lonelyUserId = nextId("user");
+	await seedUser(lonelyUserId);
+	expect(await needsCompanySelection(env.AUTH_DB, lonelyUserId, null)).toBe(true);
+	await expect(resolveCompanyId(env.AUTH_DB, lonelyUserId, null)).rejects.toThrow(
+		"Choose a company before connecting.",
+	);
+});
+
+it("serves the company chooser that sets the active company and continues OAuth", async () => {
+	const response = await sendViaEntrypoint(new Request(`${ORIGIN}/company`));
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Content-Type")).toContain("text/html");
+	const html = await response.text();
+	expect(html).toContain("Choose a company");
+	expect(html).toContain("/api/auth/organization/list");
+	expect(html).toContain("/api/auth/organization/set-active");
+	expect(html).toContain("/api/auth/oauth2/continue");
+});
+
+it("unpacks the verified identity for the MCP handler and refuses a missing one", () => {
+	const identity = identityFromAuthInfo({
+		token: "token",
+		clientId: "test-client",
+		scopes: ["notes:read", "notes:write"],
+		extra: { userId: "u1", orgId: "o1", role: "admin" },
+	});
+	expect(identity).toEqual({ userId: "u1", orgId: "o1", role: "admin" });
+
+	expect(() => identityFromAuthInfo(undefined)).toThrow(/verified identity/);
+	expect(() =>
+		identityFromAuthInfo({
+			token: "token",
+			clientId: "test-client",
+			scopes: [],
+			extra: { userId: "u1" },
+		}),
+	).toThrow(/verified identity/);
+});
+
+it("never exposes company or user IDs as tool inputs", async () => {
+	const listed = await callMethod<{
+		tools: { name: string; inputSchema?: { properties?: Record<string, unknown> } }[];
+	}>("tools/list", {}, 1);
+	expect(listed.error).toBeUndefined();
+	const tools = listed.result?.tools ?? [];
+	expect(tools.length).toBeGreaterThan(0);
+
+	const forbidden = [
+		"orgId",
+		"org_id",
+		"userId",
+		"user_id",
+		"companyId",
+		"company_id",
+		"tenantId",
+		"tenant_id",
+	];
+	for (const tool of tools) {
+		const properties = Object.keys(tool.inputSchema?.properties ?? {});
+		for (const key of forbidden) {
+			expect(properties, `${tool.name} must not accept ${key}`).not.toContain(key);
+		}
 	}
 });

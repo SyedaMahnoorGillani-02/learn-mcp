@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { RequestIdentity } from "../membership.ts";
 import { deleteNote, noteIdSchema } from "../notes.ts";
 import { toolError } from "../tool-result.ts";
 
@@ -15,8 +16,10 @@ const outputSchema = z.object({
 
 export function registerDeleteNoteTool(
 	server: McpServer,
+	identity: RequestIdentity,
 	notifyResourcesChanged?: () => void,
 ): void {
+	void identity;
 	server.registerTool(
 		"delete_note",
 		{
