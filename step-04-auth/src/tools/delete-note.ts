@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { RequestIdentity } from "../membership.ts";
 import { deleteNote, noteIdSchema } from "../notes.ts";
+import { hasScope, missingScopeMessage, NOTES_WRITE_SCOPE } from "../scopes.ts";
 import { toolError } from "../tool-result.ts";
 
 const inputSchema = z.object({
@@ -33,6 +34,9 @@ export function registerDeleteNoteTool(
 			},
 		},
 		async ({ id }) => {
+			if (!hasScope(identity.scopes, NOTES_WRITE_SCOPE)) {
+				return toolError(missingScopeMessage(NOTES_WRITE_SCOPE));
+			}
 			try {
 				const deleted = await deleteNote(env.NOTES, identity, id);
 				if (!deleted) {
