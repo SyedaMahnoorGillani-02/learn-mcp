@@ -5,6 +5,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { APIError } from "better-auth/api";
 import { createAuth } from "./auth.ts";
 import { companyPage, consentPage, loginPage } from "./auth-pages.ts";
+import { isCanonicalRequest, parseCanonicalOrigin } from "./canonical-origin.ts";
 import { identityFromAuthInfo, parseTokenScopes, resolveRequestIdentity } from "./membership.ts";
 import { createServer } from "./server.ts";
 
@@ -81,27 +82,39 @@ function toAuthInfo(
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
+		const runtimeEnv = env as Env & {
+			BETTER_AUTH_SECRET: string;
+			PUBLIC_ORIGIN: string;
+		};
+		const canonicalOrigin = parseCanonicalOrigin(runtimeEnv.PUBLIC_ORIGIN);
+		if (!isCanonicalRequest(request, canonicalOrigin)) {
+			return new Response("Misdirected Request", {
+				status: 421,
+				headers: {
+					"Content-Type": "text/plain; charset=utf-8",
+					"Cache-Control": "no-store",
+				},
+			});
+		}
+
 		const url = new URL(request.url);
 
 		if (url.pathname === "/login") return loginPage();
 		if (url.pathname === "/company") return companyPage();
 		if (url.pathname === "/consent") return consentPage();
 
-		// BETTER_AUTH_SECRET is a Worker secret, so it isn't in generated Env.
-		const authEnv = env as Env & { BETTER_AUTH_SECRET: string };
-
 		// Better Auth serves its API under /api/auth and, through plugin
 		// onRequest hooks, the OAuth discovery metadata under /.well-known.
 		if (url.pathname.startsWith("/api/auth") || url.pathname.startsWith("/.well-known/")) {
-			return createAuth(authEnv, url.origin).handler(request);
+			return createAuth(runtimeEnv, canonicalOrigin).handler(request);
 		}
 
 		if (url.pathname !== "/mcp") {
 			return new Response("Not Found", { status: 404 });
 		}
 
-		const resource = `${url.origin}/mcp`;
-		const auth = createAuth(authEnv, url.origin);
+		const resource = `${canonicalOrigin}/mcp`;
+		const auth = createAuth(runtimeEnv, canonicalOrigin);
 		const protect = requireMcpAuth(
 			auth,
 			async (mcpRequest, claims) => {
@@ -126,7 +139,7 @@ export default {
 			},
 			{
 				resource,
-				issuer: url.origin,
+				issuer: canonicalOrigin,
 				challengeScopes: CHALLENGE_SCOPES,
 			},
 		);

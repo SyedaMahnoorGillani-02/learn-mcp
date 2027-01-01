@@ -629,6 +629,51 @@ it("publishes protected resource metadata and challenges unauthenticated calls",
 	await expectUnauthorized(await postMcp(), false);
 });
 
+it("rejects requests for a non-canonical origin or Host header", async () => {
+	for (const url of [
+		"https://evil.example/.well-known/oauth-protected-resource/mcp",
+		"https://evil.example/mcp",
+		"http://example.com/login",
+		"https://example.com:8443/login",
+	]) {
+		const response = await sendViaEntrypoint(new Request(url));
+		expect(response.status, url).toBe(421);
+		expect(await response.text()).toBe("Misdirected Request");
+	}
+
+	const forgedHost = new Request(`${ORIGIN}/login`, {
+		headers: { Host: "evil.example" },
+	});
+	const response = await sendViaEntrypoint(forgedHost);
+	expect(response.status).toBe(421);
+});
+
+it("ignores forwarded host headers and advertises the canonical origin", async () => {
+	const metadataResponse = await sendViaEntrypoint(
+		new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`, {
+			headers: {
+				"X-Forwarded-Host": "evil.example",
+				"X-Forwarded-Proto": "http",
+			},
+		}),
+	);
+	expect(metadataResponse.status).toBe(200);
+	const metadata = (await metadataResponse.json()) as {
+		resource?: string;
+		authorization_servers?: string[];
+	};
+	expect(metadata.resource).toBe(RESOURCE);
+	expect(metadata.authorization_servers).toEqual([ORIGIN]);
+
+	await expectUnauthorized(
+		await postMcp({
+			"X-Forwarded-Host": "evil.example",
+			"X-Forwarded-Proto": "http",
+		}),
+		false,
+	);
+});
+
 it("rejects malformed, expired, wrongly targeted, and forged tokens", async () => {
 	const malformed = await postMcp({ Authorization: "Bearer not-a-jwt" });
 	await expectUnauthorized(malformed);

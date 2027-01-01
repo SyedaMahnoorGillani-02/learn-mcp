@@ -1,7 +1,8 @@
 import { bindings, defineConfig } from "cf/config";
+import { publicOriginForMode } from "./src/canonical-origin.ts";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-export default defineConfig({
+export default defineConfig((ctx) => ({
 	worker: {
 		name: "learn-mcp-step-04",
 		compatibilityDate: "2026-12-28",
@@ -20,6 +21,9 @@ export default defineConfig({
 				id: "722ad132-2e4c-4fc4-9f38-97e01f0f87b3",
 				name: "learn-mcp-step-04-auth",
 			}),
+			// development -> http://localhost:8787, test -> https://example.com,
+			// everything else (including production) -> the deployed Worker origin.
+			PUBLIC_ORIGIN: bindings.text(publicOriginForMode(ctx.mode)),
 		},
 	},
-});
+}));

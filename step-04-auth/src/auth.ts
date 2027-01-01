@@ -94,6 +94,7 @@ export function createAuth(env: AuthEnvironment, origin: string) {
 		database: env.AUTH_DB,
 		secret: env.BETTER_AUTH_SECRET,
 		baseURL,
+		trustedOrigins: [baseURL],
 		basePath: "/api/auth",
 		emailAndPassword: {
 			enabled: true,
