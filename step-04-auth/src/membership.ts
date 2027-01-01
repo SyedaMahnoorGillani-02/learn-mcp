@@ -11,7 +11,15 @@ export type RequestIdentity = {
 	userId: string;
 	orgId: string;
 	role: string;
+	scopes: readonly string[];
 };
+
+export function parseTokenScopes(value: unknown): string[] {
+	if (typeof value !== "string") {
+		return [];
+	}
+	return value.split(" ").filter((scope) => scope.length > 0);
+}
 
 export async function findMembership(
 	db: D1Database,
@@ -58,7 +66,7 @@ export async function listMemberships(db: D1Database, userId: string): Promise<M
 // the next call.
 export async function resolveRequestIdentity(
 	db: D1Database,
-	claims: { sub?: unknown; org_id?: unknown },
+	claims: { sub?: unknown; org_id?: unknown; scope?: unknown },
 ): Promise<RequestIdentity | null> {
 	const userId = typeof claims.sub === "string" && claims.sub.length > 0 ? claims.sub : null;
 	const orgId = typeof claims.org_id === "string" && claims.org_id.length > 0 ? claims.org_id : null;
@@ -75,6 +83,7 @@ export async function resolveRequestIdentity(
 		userId,
 		orgId: membership.organizationId,
 		role: membership.role,
+		scopes: parseTokenScopes(claims.scope),
 	};
 }
 
@@ -91,5 +100,8 @@ export function identityFromAuthInfo(authInfo: AuthInfo | undefined): RequestIde
 	) {
 		throw new Error("MCP request is missing its verified identity");
 	}
-	return { userId: extra.userId, orgId: extra.orgId, role: extra.role };
+	const scopes = Array.isArray(authInfo?.scopes)
+		? authInfo.scopes.filter((scope): scope is string => typeof scope === "string")
+		: [];
+	return { userId: extra.userId, orgId: extra.orgId, role: extra.role, scopes };
 }

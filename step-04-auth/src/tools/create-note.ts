@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { RequestIdentity } from "../membership.ts";
 import { formatNoteText, noteCategorySchema, noteSchema, saveNote } from "../notes.ts";
+import { hasScope, missingScopeMessage, NOTES_WRITE_SCOPE } from "../scopes.ts";
 import { toolError } from "../tool-result.ts";
 
 const inputSchema = z.object({
@@ -46,6 +47,9 @@ export function registerCreateNoteTool(
 			},
 		},
 		async ({ title, content, category }) => {
+			if (!hasScope(identity.scopes, NOTES_WRITE_SCOPE)) {
+				return toolError(missingScopeMessage(NOTES_WRITE_SCOPE));
+			}
 			try {
 				const note = {
 					id: crypto.randomUUID(),

@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { RequestIdentity } from "../membership.ts";
 import { formatNoteText, getNote, noteIdSchema, noteSchema } from "../notes.ts";
+import { hasScope, missingScopeMessage, NOTES_READ_SCOPE } from "../scopes.ts";
 import { toolError } from "../tool-result.ts";
 
 const inputSchema = z.object({
@@ -28,6 +29,9 @@ export function registerGetNoteTool(server: McpServer, identity: RequestIdentity
 			},
 		},
 		async ({ id }) => {
+			if (!hasScope(identity.scopes, NOTES_READ_SCOPE)) {
+				return toolError(missingScopeMessage(NOTES_READ_SCOPE));
+			}
 			try {
 				const note = await getNote(env.NOTES, identity, id);
 				if (note === null) {

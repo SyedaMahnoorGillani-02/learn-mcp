@@ -682,6 +682,7 @@ it("re-reads the role from membership on every request and rejects removed membe
 		userId,
 		orgId,
 		role: "admin",
+		scopes: [],
 	});
 
 	await env.AUTH_DB.prepare(
@@ -693,6 +694,7 @@ it("re-reads the role from membership on every request and rejects removed membe
 		userId,
 		orgId,
 		role: "member",
+		scopes: [],
 	});
 
 	await env.AUTH_DB.prepare(
@@ -704,6 +706,7 @@ it("re-reads the role from membership on every request and rejects removed membe
 		userId,
 		orgId,
 		role: "admin",
+		scopes: [],
 	});
 
 	const allowed = await postMcp({ Authorization: `Bearer ${token}` });
@@ -788,7 +791,12 @@ it("unpacks the verified identity for the MCP handler and refuses a missing one"
 		scopes: ["notes:read", "notes:write"],
 		extra: { userId: "u1", orgId: "o1", role: "admin" },
 	});
-	expect(identity).toEqual({ userId: "u1", orgId: "o1", role: "admin" });
+	expect(identity).toEqual({
+		userId: "u1",
+		orgId: "o1",
+		role: "admin",
+		scopes: ["notes:read", "notes:write"],
+	});
 
 	expect(() => identityFromAuthInfo(undefined)).toThrow(/verified identity/);
 	expect(() =>
@@ -912,6 +920,132 @@ it("limits list_company_members to admins and returns only name and role", async
 	} finally {
 		authToken = originalToken;
 	}
+});
+
+it("allows a read-only token to read notes but blocks creating and deleting them", async () => {
+	const created = await callTool(
+		"create_note",
+		{
+			title: "Read-only token test note",
+			content: "Created before switching to a read-only token.",
+			category: "account",
+		},
+		1,
+	);
+	const note = created.result?.structuredContent?.note;
+	if (!note) {
+		throw new Error("create_note did not return a note");
+	}
+
+	const readOnlyToken = await mintToken({ scope: "notes:read" });
+	const originalToken = authToken;
+	try {
+		authToken = readOnlyToken;
+
+		const listed = await callTool("list_notes", { limit: 10 }, 2);
+		expect(listed.result?.isError).not.toBe(true);
+		expect((listed.result?.structuredContent?.notes ?? []).some((item) => item.id === note.id)).toBe(
+			true,
+		);
+
+		const fetched = await callTool("get_note", { id: note.id }, 3);
+		expect(fetched.result?.isError).not.toBe(true);
+		expect(fetched.result?.structuredContent?.note).toEqual(note);
+
+		const blockedCreate = await callTool(
+			"create_note",
+			{
+				title: "Should not be saved",
+				content: "A read-only token must not create notes.",
+				category: "account",
+			},
+			4,
+		);
+		expect(blockedCreate.result?.isError).toBe(true);
+		expect(blockedCreate.result?.content?.[0]?.text).toContain("notes:write");
+
+		const blockedDelete = await callTool("delete_note", { id: note.id }, 5);
+		expect(blockedDelete.result?.isError).toBe(true);
+		expect(blockedDelete.result?.content?.[0]?.text).toContain("notes:write");
+
+		const stillThere = await callTool("get_note", { id: note.id }, 6);
+		expect(stillThere.result?.isError).not.toBe(true);
+		expect(stillThere.result?.structuredContent?.note?.id).toBe(note.id);
+	} finally {
+		authToken = originalToken;
+	}
+
+	await callTool("delete_note", { id: note.id }, 7);
+});
+
+it("requires scopes for note tools and resources when the token has no scopes", async () => {
+	const created = await callTool(
+		"create_note",
+		{
+			title: "No-scope token test note",
+			content: "Created before switching to a token with no scopes.",
+			category: "account",
+		},
+		1,
+	);
+	const note = created.result?.structuredContent?.note;
+	if (!note) {
+		throw new Error("create_note did not return a note");
+	}
+
+	const noScopeToken = await mintToken({ scope: undefined });
+	const originalToken = authToken;
+	try {
+		authToken = noScopeToken;
+
+		for (const call of [
+			() => callTool("list_notes", { limit: 10 }, 2),
+			() => callTool("get_note", { id: note.id }, 3),
+		]) {
+			const response = await call();
+			expect(response.result?.isError).toBe(true);
+			expect(response.result?.content?.[0]?.text).toContain("notes:read");
+		}
+
+		for (const call of [
+			() =>
+				callTool(
+					"create_note",
+					{
+						title: "Should not be saved",
+						content: "A token with no scopes must not create notes.",
+						category: "account",
+					},
+					4,
+				),
+			() => callTool("delete_note", { id: note.id }, 5),
+		]) {
+			const response = await call();
+			expect(response.result?.isError).toBe(true);
+			expect(response.result?.content?.[0]?.text).toContain("notes:write");
+		}
+
+		const listedResources = await callMethod<{ resources: ResourceSummary[] }>(
+			"resources/list",
+			{},
+			6,
+		);
+		expect(listedResources.result).toBeUndefined();
+		expect(listedResources.error?.message).toContain("notes:read");
+
+		const readResource = await callMethod<ReadResourceResult>(
+			"resources/read",
+			{ uri: `note://${note.id}` },
+			7,
+			`note://${note.id}`,
+		);
+		expect(readResource.result).toBeUndefined();
+		expect(readResource.error?.message).toContain("notes:read");
+	} finally {
+		authToken = originalToken;
+	}
+
+	await callTool("delete_note", { id: note.id }, 8);
 });
 
 it("never exposes company or user IDs as tool inputs", async () => {

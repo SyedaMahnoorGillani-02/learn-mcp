@@ -5,7 +5,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { APIError } from "better-auth/api";
 import { createAuth } from "./auth.ts";
 import { companyPage, consentPage, loginPage } from "./auth-pages.ts";
-import { identityFromAuthInfo, resolveRequestIdentity } from "./membership.ts";
+import { identityFromAuthInfo, parseTokenScopes, resolveRequestIdentity } from "./membership.ts";
 import { createServer } from "./server.ts";
 
 const CHALLENGE_SCOPES = ["notes:read", "notes:write"] as const;
@@ -64,10 +64,7 @@ function toAuthInfo(
 			: typeof claims.client_id === "string"
 				? claims.client_id
 				: "";
-	const scopes =
-		typeof claims.scope === "string"
-			? claims.scope.split(" ").filter((scope) => scope.length > 0)
-			: [];
+	const scopes = parseTokenScopes(claims.scope);
 	return {
 		token,
 		clientId,
