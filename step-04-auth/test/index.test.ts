@@ -1118,3 +1118,487 @@ it("never exposes company or user IDs as tool inputs", async () => {
 		}
 	}
 });
+
+const AUTH_BASE = `${ORIGIN}/api/auth`;
+const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+const CLAUDE_COM_CALLBACK = "https://claude.com/api/mcp/auth_callback";
+const CHATGPT_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect";
+const PKCE_CHALLENGE = "a".repeat(43);
+
+type OAuthClientRow = {
+	clientId: string;
+	redirectUris: string;
+	postLogoutRedirectUris: string | null;
+	applicationType: string | null;
+};
+
+async function postAuthJson(
+	path: string,
+	body: unknown,
+	options: { method?: string; headers?: Record<string, string> } = {},
+): Promise<Response> {
+	return sendViaEntrypoint(
+		new Request(`${AUTH_BASE}${path}`, {
+			method: options.method ?? "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Accept: "application/json",
+				Origin: ORIGIN,
+				...options.headers,
+			},
+			body: JSON.stringify(body),
+		}),
+	);
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+	return (await response.json()) as T;
+}
+
+async function storedClientByClientId(clientId: string): Promise<OAuthClientRow | null> {
+	return env.AUTH_DB.prepare(
+		'select "clientId", "redirectUris", "postLogoutRedirectUris", "applicationType" from "oauthClient" where "clientId" = ?',
+	)
+		.bind(clientId)
+		.first<OAuthClientRow>();
+}
+
+async function countClientsNamed(name: string): Promise<number> {
+	const row = await env.AUTH_DB.prepare(
+		'select count(*) as "count" from "oauthClient" where "name" = ?',
+	)
+		.bind(name)
+		.first<{ count: number }>();
+	return row?.count ?? 0;
+}
+
+async function signUpForSessionCookie(): Promise<string> {
+	const userId = nextId("managed-user");
+	const response = await postAuthJson("/sign-up/email", {
+		email: `${userId}@example.com`,
+		password: "test-password-123456",
+		name: userId,
+	});
+	expect(response.status).toBe(200);
+	const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+	const rawCookies = headers.getSetCookie?.() ?? [headers.get("set-cookie") ?? ""];
+	const cookie = rawCookies
+		.map((value) => value.split(";")[0]?.trim() ?? "")
+		.filter((value) => value.length > 0)
+		.join("; ");
+	expect(cookie).toContain("=");
+	return cookie;
+}
+
+function authorizeUrl(
+	clientId: string,
+	redirectUri: string,
+	extra: Record<string, string> = {},
+): string {
+	const params = new URLSearchParams({
+		response_type: "code",
+		client_id: clientId,
+		redirect_uri: redirectUri,
+		scope: "notes:read",
+		state: "state-iss-check",
+		code_challenge: PKCE_CHALLENGE,
+		code_challenge_method: "S256",
+	});
+	for (const [key, value] of Object.entries(extra)) params.set(key, value);
+	return `${AUTH_BASE}/oauth2/authorize?${params.toString()}`;
+}
+
+it("registers allowlisted hosted callbacks through dynamic client registration", async () => {
+	for (const redirectUri of [CLAUDE_CALLBACK, CLAUDE_COM_CALLBACK, CHATGPT_CALLBACK]) {
+		const name = nextId("dcr-web");
+		const response = await postAuthJson("/oauth2/register", {
+			client_name: name,
+			redirect_uris: [redirectUri],
+			token_endpoint_auth_method: "none",
+		});
+		const payload = await readJson<{
+			client_id?: string;
+			redirect_uris?: string[];
+			application_type?: string;
+			error?: string;
+			error_description?: string;
+		}>(response);
+		expect(response.status, `${redirectUri}: ${JSON.stringify(payload)}`).toBe(201);
+		expect(payload.client_id, redirectUri).toBeTruthy();
+		expect(payload.redirect_uris, redirectUri).toEqual([redirectUri]);
+		expect(payload.application_type, redirectUri).toBe("web");
+		const stored = await storedClientByClientId(payload.client_id ?? "");
+		expect(stored, redirectUri).not.toBeNull();
+		expect(JSON.parse(stored?.redirectUris ?? "[]"), redirectUri).toEqual([redirectUri]);
+		expect(stored?.applicationType, redirectUri).toBe("web");
+	}
+});
+
+it("infers a native client for DCR loopback callbacks", async () => {
+	for (const redirectUri of [
+		"http://localhost:6274/oauth/callback",
+		"http://127.0.0.1:3334/callback",
+		"http://[::1]:51234/callback",
+	]) {
+		const name = nextId("dcr-native");
+		const response = await postAuthJson("/oauth2/register", {
+			client_name: name,
+			redirect_uris: [redirectUri],
+			token_endpoint_auth_method: "none",
+		});
+		const payload = await readJson<{
+			client_id?: string;
+			application_type?: string;
+			error?: string;
+			error_description?: string;
+		}>(response);
+		expect(response.status, `${redirectUri}: ${JSON.stringify(payload)}`).toBe(201);
+		expect(payload.application_type, redirectUri).toBe("native");
+		const stored = await storedClientByClientId(payload.client_id ?? "");
+		expect(stored?.applicationType, redirectUri).toBe("native");
+		expect(JSON.parse(stored?.redirectUris ?? "[]"), redirectUri).toEqual([redirectUri]);
+	}
+});
+
+it("rejects disallowed DCR redirect and logout URIs before persistence", async () => {
+	const cases: { label: string; body: Record<string, unknown>; rejectedUris: string[] }[] = [
+		{
+			label: "unapproved HTTPS callback",
+			body: { redirect_uris: ["https://evil.example/callback"] },
+			rejectedUris: ["https://evil.example/callback"],
+		},
+		{
+			label: "lookalike Claude host",
+			body: { redirect_uris: ["https://claude.ai.evil.example/api/mcp/auth_callback"] },
+			rejectedUris: ["https://claude.ai.evil.example/api/mcp/auth_callback"],
+		},
+		{
+			label: "public HTTP callback",
+			body: { redirect_uris: ["http://evil.example/callback"] },
+			rejectedUris: ["http://evil.example/callback"],
+		},
+		{
+			label: "custom scheme",
+			body: { redirect_uris: ["myapp://callback"] },
+			rejectedUris: ["myapp://callback"],
+		},
+		{
+			label: "explicit web loopback",
+			body: {
+				redirect_uris: ["http://localhost:6274/oauth/callback"],
+				application_type: "web",
+			},
+			rejectedUris: ["http://localhost:6274/oauth/callback"],
+		},
+		{
+			label: "native unapproved HTTPS callback",
+			body: {
+				redirect_uris: ["https://evil.example/callback"],
+				application_type: "native",
+			},
+			rejectedUris: ["https://evil.example/callback"],
+		},
+		{
+			label: "mixed allowed and disallowed redirects",
+			body: { redirect_uris: [CLAUDE_CALLBACK, "https://evil.example/callback"] },
+			rejectedUris: [CLAUDE_CALLBACK, "https://evil.example/callback"],
+		},
+		{
+			label: "alternate loopback representation",
+			body: { redirect_uris: ["http://2130706433/callback"] },
+			rejectedUris: ["http://2130706433/callback"],
+		},
+		{
+			label: "loopback lookalike host",
+			body: { redirect_uris: ["http://localhost.evil.example/callback"] },
+			rejectedUris: ["http://localhost.evil.example/callback"],
+		},
+		{
+			label: "trailing-dot loopback host",
+			body: { redirect_uris: ["http://localhost./callback"] },
+			rejectedUris: ["http://localhost./callback"],
+		},
+		{
+			label: "other loopback address",
+			body: { redirect_uris: ["http://127.0.0.2/callback"] },
+			rejectedUris: ["http://127.0.0.2/callback"],
+		},
+		{
+			label: "HTTPS loopback",
+			body: { redirect_uris: ["https://localhost:6274/callback"] },
+			rejectedUris: ["https://localhost:6274/callback"],
+		},
+		{
+			label: "loopback with fragment",
+			body: { redirect_uris: ["http://localhost:6274/callback#fragment"] },
+			rejectedUris: ["http://localhost:6274/callback#fragment"],
+		},
+		{
+			label: "loopback with credentials",
+			body: { redirect_uris: ["http://user:pass@localhost:6274/callback"] },
+			rejectedUris: ["http://user:pass@localhost:6274/callback"],
+		},
+		{
+			label: "unapproved post-logout redirect",
+			body: {
+				redirect_uris: [CLAUDE_CALLBACK],
+				post_logout_redirect_uris: ["https://evil.example/logout"],
+			},
+			rejectedUris: [CLAUDE_CALLBACK, "https://evil.example/logout"],
+		},
+	];
+
+	for (const testCase of cases) {
+		const name = nextId("dcr-rejected");
+		const response = await postAuthJson("/oauth2/register", {
+			client_name: name,
+			token_endpoint_auth_method: "none",
+			...testCase.body,
+		});
+		const payload = await readJson<{
+			error?: string;
+			error_description?: string;
+			message?: string;
+		}>(response);
+		expect(response.status, testCase.label).toBe(400);
+		expect(payload.error, testCase.label).toBe("invalid_redirect_uri");
+		expect(payload.error_description ?? payload.message, testCase.label).toBe(
+			"Redirect URI is not allowed.",
+		);
+		for (const uri of testCase.rejectedUris) {
+			expect(JSON.stringify(payload), testCase.label).not.toContain(uri);
+		}
+		expect(await countClientsNamed(name), testCase.label).toBe(0);
+	}
+});
+
+it("guards authenticated client creation and updates, including application type changes", async () => {
+	const cookie = await signUpForSessionCookie();
+	const headers = { Cookie: cookie };
+
+	const deniedCreateName = nextId("managed-rejected");
+	const deniedCreate = await postAuthJson(
+		"/oauth2/create-client",
+		{
+			client_name: deniedCreateName,
+			redirect_uris: ["https://evil.example/callback"],
+			token_endpoint_auth_method: "none",
+		},
+		{ headers },
+	);
+	const deniedCreatePayload = await readJson<{ error?: string }>(deniedCreate);
+	expect(deniedCreate.status).toBe(400);
+	expect(deniedCreatePayload.error).toBe("invalid_redirect_uri");
+	expect(await countClientsNamed(deniedCreateName)).toBe(0);
+
+	const createName = nextId("managed-native");
+	const createdResponse = await postAuthJson(
+		"/oauth2/create-client",
+		{
+			client_name: createName,
+			redirect_uris: ["http://localhost:6274/callback"],
+			token_endpoint_auth_method: "none",
+			application_type: "native",
+		},
+		{ headers },
+	);
+	const created = await readJson<{ client_id?: string; error?: string }>(createdResponse);
+	expect(createdResponse.status).toBe(201);
+	const clientId = created.client_id ?? "";
+	expect(clientId).toBeTruthy();
+
+	const patchClient = (update: Record<string, unknown>) =>
+		postAuthJson(
+			"/oauth2/update-client",
+			{ client_id: clientId, update },
+			{ headers },
+		);
+
+	for (const update of [
+		{ application_type: "web" },
+		{ redirect_uris: ["https://evil.example/callback"] },
+		{ post_logout_redirect_uris: ["https://evil.example/logout"] },
+		{
+			redirect_uris: [CLAUDE_CALLBACK, "https://evil.example/callback"],
+		},
+	]) {
+		const denied = await patchClient(update);
+		const payload = await readJson<{ error?: string }>(denied);
+		expect(denied.status, JSON.stringify(update)).toBe(400);
+		expect(payload.error, JSON.stringify(update)).toBe("invalid_redirect_uri");
+	}
+
+	const unchanged = await storedClientByClientId(clientId);
+	expect(unchanged?.applicationType).toBe("native");
+	expect(JSON.parse(unchanged?.redirectUris ?? "[]")).toEqual([
+		"http://localhost:6274/callback",
+	]);
+	expect(unchanged?.postLogoutRedirectUris).toBeNull();
+
+	const allowedUpdate = await patchClient({
+		redirect_uris: [CLAUDE_COM_CALLBACK],
+		application_type: "web",
+		post_logout_redirect_uris: [CLAUDE_COM_CALLBACK],
+	});
+	expect(allowedUpdate.status).toBe(200);
+	const updated = await storedClientByClientId(clientId);
+	expect(updated?.applicationType).toBe("web");
+	expect(JSON.parse(updated?.redirectUris ?? "[]")).toEqual([CLAUDE_COM_CALLBACK]);
+	expect(JSON.parse(updated?.postLogoutRedirectUris ?? "null")).toEqual([CLAUDE_COM_CALLBACK]);
+
+	const adminCreateName = nextId("admin-rejected");
+	const adminAuth = createAuth(authEnv(), ORIGIN);
+	await expect(
+		adminAuth.api.adminCreateOAuthClient({
+			body: {
+				client_name: adminCreateName,
+				redirect_uris: ["https://evil.example/callback"],
+				token_endpoint_auth_method: "none",
+			},
+		}),
+	).rejects.toMatchObject({
+		status: "BAD_REQUEST",
+		body: { error: "invalid_redirect_uri" },
+	});
+	expect(await countClientsNamed(adminCreateName)).toBe(0);
+
+	// Create a native loopback client, then try switching it to web through the
+	// admin update route. The stored loopback URI must be rechecked.
+	const adminNativeName = nextId("admin-native");
+	const adminCreated = await adminAuth.api.adminCreateOAuthClient({
+		body: {
+			client_name: adminNativeName,
+			redirect_uris: ["http://localhost:6274/callback"],
+			token_endpoint_auth_method: "none",
+			application_type: "native",
+		},
+		headers,
+	});
+	expect(adminCreated.client_id).toBeTruthy();
+	const adminNativeId = adminCreated.client_id ?? "";
+	await expect(
+		adminAuth.api.adminUpdateOAuthClient({
+			body: {
+				client_id: adminNativeId,
+				update: { application_type: "web" },
+			},
+			headers,
+		}),
+	).rejects.toMatchObject({
+		status: "BAD_REQUEST",
+		body: { error: "invalid_redirect_uri" },
+	});
+	const adminUnchanged = await storedClientByClientId(adminNativeId);
+	expect(adminUnchanged?.applicationType).toBe("native");
+	expect(JSON.parse(adminUnchanged?.redirectUris ?? "[]")).toEqual([
+		"http://localhost:6274/callback",
+	]);
+});
+
+it("keeps native loopback port flexibility at authorization while other components stay exact", async () => {
+	const name = nextId("dcr-port");
+	const registration = await postAuthJson("/oauth2/register", {
+		client_name: name,
+		redirect_uris: ["http://127.0.0.1:6274/oauth/callback"],
+		token_endpoint_auth_method: "none",
+	});
+	const registered = await readJson<{ client_id?: string }>(registration);
+	expect(registration.status).toBe(201);
+	const clientId = registered.client_id ?? "";
+
+	const changedPortUri = "http://127.0.0.1:5555/oauth/callback";
+	const changedPort = await sendViaEntrypoint(
+		new Request(authorizeUrl(clientId, changedPortUri, { prompt: "none" }), {
+			redirect: "manual",
+		}),
+	);
+	const changedPortLocation = changedPort.headers.get("location") ?? "";
+	const changedPortUrl = new URL(changedPortLocation, ORIGIN);
+	expect(`${changedPortUrl.origin}${changedPortUrl.pathname}`).toBe(changedPortUri);
+	expect(changedPortUrl.searchParams.get("error")).toBe("login_required");
+	expect(changedPortUrl.searchParams.get("iss")).toBe(ORIGIN);
+
+	for (const rejectedUri of [
+		"http://127.0.0.1:5555/other_callback",
+		"http://localhost:5555/oauth/callback",
+	]) {
+		const rejected = await sendViaEntrypoint(
+			new Request(authorizeUrl(clientId, rejectedUri, { prompt: "none" }), {
+				redirect: "manual",
+			}),
+		);
+		const location = rejected.headers.get("location") ?? "";
+		const url = new URL(location, ORIGIN);
+		expect(url.origin, rejectedUri).toBe(ORIGIN);
+		expect(location, rejectedUri).not.toContain(rejectedUri);
+	}
+});
+
+it("advertises and preserves RFC 9207 iss while enforcing the callback allowlist", async () => {
+	const metadataResponse = await sendViaEntrypoint(
+		new Request(`${ORIGIN}/.well-known/oauth-authorization-server`),
+	);
+	expect(metadataResponse.status).toBe(200);
+	const metadata = await readJson<{
+		issuer?: string;
+		authorization_response_iss_parameter_supported?: boolean;
+	}>(metadataResponse);
+	expect(metadata.issuer).toBe(ORIGIN);
+	expect(metadata.authorization_response_iss_parameter_supported).toBe(true);
+
+	const name = nextId("dcr-iss");
+	const registration = await postAuthJson("/oauth2/register", {
+		client_name: name,
+		redirect_uris: [CHATGPT_CALLBACK],
+		token_endpoint_auth_method: "none",
+	});
+	const registered = await readJson<{ client_id?: string }>(registration);
+	expect(registration.status).toBe(201);
+	const clientId = registered.client_id ?? "";
+
+	const promptNone = await sendViaEntrypoint(
+		new Request(authorizeUrl(clientId, CHATGPT_CALLBACK, { prompt: "none" }), {
+			redirect: "manual",
+		}),
+	);
+	const promptNoneLocation = promptNone.headers.get("location") ?? "";
+	const promptNoneUrl = new URL(promptNoneLocation);
+	expect(`${promptNoneUrl.origin}${promptNoneUrl.pathname}`).toBe(CHATGPT_CALLBACK);
+	expect(promptNoneUrl.searchParams.get("error")).toBe("login_required");
+	expect(promptNoneUrl.searchParams.get("state")).toBe("state-iss-check");
+	expect(promptNoneUrl.searchParams.get("iss")).toBe(ORIGIN);
+
+	await env.AUTH_DB.prepare(
+		'update "oauthClient" set "redirectUris" = ? where "clientId" = ?',
+	)
+		.bind(JSON.stringify(["https://evil.example/callback"]), clientId)
+		.run();
+	const rejected = await sendViaEntrypoint(
+		new Request(authorizeUrl(clientId, "https://evil.example/callback"), {
+			redirect: "manual",
+		}),
+	);
+	const rejectedLocation = rejected.headers.get("location") ?? "";
+	const rejectedUrl = new URL(rejectedLocation, ORIGIN);
+	expect(rejectedUrl.origin).toBe(ORIGIN);
+	expect(rejectedLocation).not.toContain("evil.example");
+
+	await env.AUTH_DB.prepare(
+		'update "oauthClient" set "redirectUris" = ?, "skipConsent" = 1 where "clientId" = ?',
+	)
+		.bind(JSON.stringify([CHATGPT_CALLBACK]), clientId)
+		.run();
+	const cookie = await signUpForSessionCookie();
+	const success = await sendViaEntrypoint(
+		new Request(authorizeUrl(clientId, CHATGPT_CALLBACK), {
+			headers: { Cookie: cookie },
+			redirect: "manual",
+		}),
+	);
+	const successLocation = success.headers.get("location") ?? "";
+	const successUrl = new URL(successLocation);
+	expect(`${successUrl.origin}${successUrl.pathname}`).toBe(CHATGPT_CALLBACK);
+	expect(successUrl.searchParams.get("state")).toBe("state-iss-check");
+	expect(successUrl.searchParams.get("iss")).toBe(ORIGIN);
+	expect(successUrl.searchParams.get("code")).toBeTruthy();
+});
