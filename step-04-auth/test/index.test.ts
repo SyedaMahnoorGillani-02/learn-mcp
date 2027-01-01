@@ -648,6 +648,65 @@ it("rejects requests for a non-canonical origin or Host header", async () => {
 	expect(response.status).toBe(421);
 });
 
+it("refuses to initialize auth when BETTER_AUTH_SECRET is missing or too short", () => {
+	const shortSecret = "short-secret-for-test-only-123";
+	expect(shortSecret.length).toBeLessThan(32);
+
+	let caught: unknown;
+	try {
+		createAuth(
+			{ BETTER_AUTH_SECRET: shortSecret },
+			"not a url",
+		);
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBeInstanceOf(Error);
+	expect((caught as Error).message).toBe(
+		"BETTER_AUTH_SECRET must be at least 32 characters.",
+	);
+	expect((caught as Error).message).not.toContain(shortSecret);
+
+	expect(() =>
+		createAuth(
+			{ BETTER_AUTH_SECRET: undefined as unknown as string },
+			"not a url",
+		),
+	).toThrow("BETTER_AUTH_SECRET is not configured.");
+});
+
+it("fails closed on auth and MCP requests when BETTER_AUTH_SECRET is too short", async () => {
+	const weakSecret = "short-secret-for-test-only-123";
+	const weakEnv = {
+		AUTH_DB: env.AUTH_DB,
+		PUBLIC_ORIGIN: ORIGIN,
+		BETTER_AUTH_SECRET: weakSecret,
+	} as unknown as Parameters<typeof worker.fetch>[1];
+
+	for (const path of [
+		"/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/api/auth/get-session",
+	]) {
+		let caught: unknown;
+		try {
+			await worker.fetch(
+				new Request(`${ORIGIN}${path}`),
+				weakEnv,
+				createExecutionContext(),
+			);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught, path).toBeInstanceOf(Error);
+		const message = (caught as Error).message;
+		expect(message, path).toBe(
+			"BETTER_AUTH_SECRET must be at least 32 characters.",
+		);
+		expect(message, path).not.toContain(weakSecret);
+	}
+});
+
 it("ignores forwarded host headers and advertises the canonical origin", async () => {
 	const metadataResponse = await sendViaEntrypoint(
 		new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`, {

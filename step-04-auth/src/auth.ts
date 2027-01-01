@@ -3,6 +3,7 @@ import { mcp } from "@better-auth/mcp";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
+import { requireAuthSecret } from "./auth-secret.ts";
 import { findMembership, listMemberships } from "./membership.ts";
 import { fetchClientMetadataResource } from "./oauth-network.ts";
 import {
@@ -232,6 +233,7 @@ async function enforceOAuthClientRedirectPolicy(
 }
 
 export function createAuth(env: AuthEnvironment, origin: string) {
+	const secret = requireAuthSecret(env.BETTER_AUTH_SECRET);
 	const baseURL = new URL(origin).origin;
 	const resource = `${baseURL}/mcp`;
 
@@ -242,7 +244,7 @@ export function createAuth(env: AuthEnvironment, origin: string) {
 	const auth = betterAuth({
 		// D1 stores Better Auth's auth tables only. Notes stay in Workers KV.
 		database: env.AUTH_DB,
-		secret: env.BETTER_AUTH_SECRET,
+		secret,
 		baseURL,
 		trustedOrigins: [baseURL],
 		basePath: "/api/auth",
