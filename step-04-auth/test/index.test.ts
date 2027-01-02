@@ -92,6 +92,9 @@ beforeEach(async () => {
 	await seedUser(defaultUserId);
 	await seedMembership(defaultOrgId, defaultUserId, "admin");
 	authToken = await mintToken();
+	// Rate-limit counters persist in D1 across tests (same isolate, same test IP).
+	// Clear them so each test starts from a clean bucket.
+	await env.AUTH_DB.prepare('delete from "rateLimit"').run();
 });
 
 type Note = {
@@ -1191,20 +1194,27 @@ type OAuthClientRow = {
 	applicationType: string | null;
 };
 
+// Each call gets a unique client IP so rate-limit buckets (shared per IP in tests,
+// since getIP returns null without cf-connecting-ip) don't collide across tests.
+let ipCounter = 0;
 async function postAuthJson(
 	path: string,
 	body: unknown,
 	options: { method?: string; headers?: Record<string, string> } = {},
 ): Promise<Response> {
+	const headers: Record<string, string> = {
+		"Content-Type": "application/json",
+		Accept: "application/json",
+		Origin: ORIGIN,
+		...options.headers,
+	};
+	if (!headers["cf-connecting-ip"]) {
+		headers["cf-connecting-ip"] = `127.0.0.${++ipCounter}`;
+	}
 	return sendViaEntrypoint(
 		new Request(`${AUTH_BASE}${path}`, {
 			method: options.method ?? "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Accept: "application/json",
-				Origin: ORIGIN,
-				...options.headers,
-			},
+			headers,
 			body: JSON.stringify(body),
 		}),
 	);
@@ -1660,4 +1670,30 @@ it("advertises and preserves RFC 9207 iss while enforcing the callback allowlist
 	expect(successUrl.searchParams.get("state")).toBe("state-iss-check");
 	expect(successUrl.searchParams.get("iss")).toBe(ORIGIN);
 	expect(successUrl.searchParams.get("code")).toBeTruthy();
+});
+
+it("rate limits sign-in attempts per client IP via D1", async () => {
+	const ipA = "203.0.113.1";
+	const ipB = "203.0.113.2";
+	const body = { email: "rate-limit@example.com", password: "test-password-123456" };
+
+	// 10 attempts from IP A should not be 429.
+	for (let i = 0; i < 10; i += 1) {
+		const response = await postAuthJson("/sign-in/email", body, {
+			headers: { "cf-connecting-ip": ipA },
+		});
+		expect(response.status).not.toBe(429);
+	}
+
+	// The 11th attempt from IP A is rate limited.
+	const limited = await postAuthJson("/sign-in/email", body, {
+		headers: { "cf-connecting-ip": ipA },
+	});
+	expect(limited.status).toBe(429);
+
+	// A different IP is not rate limited.
+	const allowed = await postAuthJson("/sign-in/email", body, {
+		headers: { "cf-connecting-ip": ipB },
+	});
+	expect(allowed.status).not.toBe(429);
 });

@@ -251,6 +251,22 @@ export function createAuth(env: AuthEnvironment, origin: string) {
 		emailAndPassword: {
 			enabled: true,
 		},
+		// Sign-in rate limiting lives in D1 so the counter is shared across
+		// every Worker copy. IP comes from cf-connecting-ip (Cloudflare sets it;
+		// x-forwarded-for is client-spoofable). customRules keys are relative to
+		// basePath (/api/auth), so /sign-in/email matches that path.
+		rateLimit: {
+			enabled: true,
+			storage: "database",
+			customRules: {
+				"/sign-in/email": { window: 60, max: 10 },
+			},
+		},
+		advanced: {
+			ipAddress: {
+				ipAddressHeaders: ["cf-connecting-ip"],
+			},
+		},
 		databaseHooks: {
 			user: {
 				create: {
