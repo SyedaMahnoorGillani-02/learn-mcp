@@ -105,7 +105,10 @@ export default {
 
 		// Better Auth serves its API under /api/auth and, through plugin
 		// onRequest hooks, the OAuth discovery metadata under /.well-known.
-		if (url.pathname.startsWith("/api/auth") || url.pathname.startsWith("/.well-known/")) {
+		if (
+			(url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) ||
+			url.pathname.startsWith("/.well-known/")
+		) {
 			return createAuth(runtimeEnv, canonicalOrigin).handler(request);
 		}
 

@@ -710,6 +710,13 @@ it("fails closed on auth and MCP requests when BETTER_AUTH_SECRET is too short",
 	}
 });
 
+it("only routes exact /api/auth paths to Better Auth", async () => {
+	const response = await sendViaEntrypoint(
+		new Request(`${ORIGIN}/api/authXYZ`),
+	);
+	expect(response.status).toBe(404);
+});
+
 it("ignores forwarded host headers and advertises the canonical origin", async () => {
 	const metadataResponse = await sendViaEntrypoint(
 		new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`, {
