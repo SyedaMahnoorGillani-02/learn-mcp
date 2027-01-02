@@ -10,7 +10,7 @@
 		"format": "vp fmt",
 		"test": "vp test",
 		"typecheck": "cf workers types && tsc",
-		"migrate": "node scripts/migrate.js"
+		"migrate": "node --env-file=.dev.vars scripts/migrate.js"
 	},
 	"devDependencies": {
 		"@cloudflare/oxlint-config": "0.3.0",
