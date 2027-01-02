@@ -1,3 +1,7 @@
 # Generate a secret in your own terminal with: npx auth secret
 # Put the real value in .dev.vars (which is ignored by Git), never in chat.
 BETTER_AUTH_SECRET=replace-with-a-random-secret-at-least-32-characters-long
+# Neon connection string for business data. Set as a Worker secret with:
+# cf workers secrets update DATABASE_URL
+# Put the real value in .dev.vars (which is ignored by Git), never in chat.
+DATABASE_URL=replace-with-your-neon-connection-string

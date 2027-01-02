@@ -24,6 +24,8 @@ export default defineConfig((ctx) => ({
 			// development -> http://localhost:8787, test -> https://example.com,
 			// everything else (including production) -> the deployed Worker origin.
 			PUBLIC_ORIGIN: bindings.text(publicOriginForMode(ctx.mode)),
+			// Neon connection string for business data; set as a Worker secret.
+			DATABASE_URL: bindings.secret(),
 		},
 	},
 }));
